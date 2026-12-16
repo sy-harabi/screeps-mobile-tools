@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Screeps Mobile UX
 // @namespace    harabi.screeps.mobile
-// @version      0.10.0
+// @version      0.10.1
 // @description  Mobile UX fixes for screeps.com: room-edge navigation, map touch controls, visible navbar status, spaced room controls, touch resize, same-tile picker, larger UI.
 // @author       sy-harabi
 // @license      MIT
@@ -34,7 +34,7 @@
 (function () {
   "use strict";
 
-  var SM_VERSION = "0.10.0";
+  var SM_VERSION = "0.10.1";
 
   var CONFIG = {
     touchOnly: true,
@@ -56,6 +56,7 @@
     worldMapPanThreshold: 5,
     newMapGestures: true,
     newMapPinchRatio: 1.05,
+    newMapLongPressMs: 500,
     sizeControl: true,
     sizeControlRight: 52,
     sizeControlBottom: 8,
@@ -672,6 +673,8 @@
   var NEW_MAP_SEL = "app-world-map-map";
   var NEW_MAP_RENDERER_KEY = "@screeps/map";
   var newMapGesture = null;
+  var newMapTooltip = null;
+  var newMapHoverPrimed = new WeakSet();
   pickerInfo.lastNewMap = "-";
 
   function newMapRenderer(host) {
@@ -704,6 +707,52 @@
     }));
   }
 
+  function cancelNewMapHold(g) {
+    if (g.holdTimer != null) {
+      clearTimeout(g.holdTimer);
+      g.holdTimer = null;
+    }
+  }
+
+  function dismissNewMapInfo() {
+    var g = newMapTooltip;
+    newMapTooltip = null;
+    if (g && newMapGestureValid(g)) newMapMouse(g, "mouseout", g.last);
+  }
+
+  function showNewMapInfo(g) {
+    if (!newMapGestureValid(g)) return;
+    cancelNewMapHold(g);
+    g.mode = "hold";
+    newMapTooltip = g;
+    var point = g.last;
+    // MapComponent drops the first roomOver emission, and the renderer
+    // deduplicates identical rooms. Seed one distinct room before the first
+    // hover so even the first long press after loading shows the right data.
+    // The native maximum room width is 250px (50 * 5).
+    if (!newMapHoverPrimed.has(g.renderer)) {
+      newMapHoverPrimed.add(g.renderer);
+      var rect = g.host.getBoundingClientRect();
+      var edge = point.clientX - rect.left > rect.width / 2 ? rect.left : rect.left + rect.width - 1;
+      if (Math.abs(edge - point.clientX) <= 250) edge = point.clientX + 256;
+      newMapMouse(g, "mousemove", {clientX: edge, clientY: point.clientY});
+    }
+    newMapMouse(g, "mousemove", point); // native room hit-test and stats
+    newMapMouse(g, "mouseover", point); // native tooltip visibility
+    // Recalculate the native tooltip position after its contents have rendered.
+    requestAnimationFrame(function () {
+      if (newMapTooltip === g && newMapGestureValid(g)) newMapMouse(g, "mousemove", point);
+    });
+    pickerInfo.lastNewMap = "long press";
+  }
+
+  function scheduleNewMapHold(g) {
+    g.holdTimer = setTimeout(function () {
+      g.holdTimer = null;
+      if (newMapGesture === g && g.mode === "pending") showNewMapInfo(g);
+    }, CONFIG.newMapLongPressMs);
+  }
+
   function finishNewMapDrag(g) {
     if (g.mode === "pan" && newMapGestureValid(g)) {
       newMapMouse(g, "mouseup", g.last);
@@ -711,6 +760,8 @@
   }
 
   function beginNewMapPinch(g, touches) {
+    cancelNewMapHold(g);
+    dismissNewMapInfo();
     finishNewMapDrag(g);
     g.mode = touches.length === 2 ? "pinch" : "blocked";
     g.distance = g.mode === "pinch" ? touchDist(touches[0], touches[1]) : 0;
@@ -720,14 +771,16 @@
   function startNewMapTouch(e) {
     if (!CONFIG.newMapGestures) return;
     var g = newMapGesture;
-    if (g && !newMapGestureValid(g)) newMapGesture = g = null;
+    if (g && !newMapGestureValid(g)) { cancelNewMapHold(g); newMapGesture = g = null; }
     if (!g) {
+      dismissNewMapInfo();
       var host = newMapHost(e.target);
       if (!host || !e.touches.length) return;
       g = newMapGesture = {
         host: host, renderer: newMapRenderer(host), mode: "pending",
-        start: e.touches[0], last: e.touches[0]
+        start: e.touches[0], last: e.touches[0], startedAt: e.timeStamp, holdTimer: null
       };
+      if (e.touches.length === 1) scheduleNewMapHold(g);
     }
     consumeMapTouch(e);
     if (e.touches.length > 1) beginNewMapPinch(g, e.touches);
@@ -736,7 +789,7 @@
   function moveNewMapTouch(e) {
     var g = newMapGesture;
     if (!g) return;
-    if (!newMapGestureValid(g)) { newMapGesture = null; return; }
+    if (!newMapGestureValid(g)) { cancelNewMapHold(g); newMapGesture = null; return; }
     consumeMapTouch(e);
     if (g.mode === "blocked") return;
     if (e.touches.length !== 1 && g.mode !== "pinch") beginNewMapPinch(g, e.touches);
@@ -760,8 +813,13 @@
 
     if (e.touches.length !== 1) return;
     var t = e.touches[0];
-    if (g.mode === "pending") {
-      if (Math.hypot(t.clientX - g.start.clientX, t.clientY - g.start.clientY) <= CONFIG.worldMapPanThreshold) return;
+    if (g.mode === "pending" || g.mode === "hold") {
+      if (Math.hypot(t.clientX - g.start.clientX, t.clientY - g.start.clientY) <= CONFIG.worldMapPanThreshold) {
+        g.last = t;
+        return;
+      }
+      cancelNewMapHold(g);
+      dismissNewMapInfo();
       g.mode = "pan";
       newMapMouse(g, "mousedown", g.start);
       // Native drag tracking is pairwise: seed the first move at the start point.
@@ -775,9 +833,11 @@
   function endNewMapTouch(e) {
     var g = newMapGesture;
     if (!g) return;
-    if (!newMapGestureValid(g)) { newMapGesture = null; return; }
+    if (!newMapGestureValid(g)) { cancelNewMapHold(g); newMapGesture = null; return; }
     consumeMapTouch(e);
+    cancelNewMapHold(g);
     if (e.type === "touchcancel" || e.touches.length) {
+      dismissNewMapInfo();
       finishNewMapDrag(g);
       g.mode = "blocked"; // never turn a remaining pinch finger into a tap
       if (e.touches.length === 0) newMapGesture = null;
@@ -788,9 +848,14 @@
     if (g.mode === "pending" && e.changedTouches.length === 1) {
       var t = e.changedTouches[0];
       if (Math.hypot(t.clientX - g.start.clientX, t.clientY - g.start.clientY) <= CONFIG.worldMapPanThreshold) {
-        newMapMouse(g, "mousedown", t);
-        newMapMouse(g, "mouseup", t);
-        pickerInfo.lastNewMap = "tap";
+        if (e.timeStamp - g.startedAt >= CONFIG.newMapLongPressMs) {
+          g.last = t;
+          showNewMapInfo(g);
+        } else {
+          newMapMouse(g, "mousedown", t);
+          newMapMouse(g, "mouseup", t);
+          pickerInfo.lastNewMap = "tap";
+        }
       }
     } else {
       finishNewMapDrag(g);
@@ -801,6 +866,11 @@
   document.addEventListener("touchmove", moveNewMapTouch, {capture:true, passive:false});
   document.addEventListener("touchend", endNewMapTouch, {capture:true, passive:false});
   document.addEventListener("touchcancel", endNewMapTouch, {capture:true, passive:false});
+  document.addEventListener("contextmenu", function (e) {
+    var g = newMapGesture || newMapTooltip;
+    if (g && newMapGestureValid(g) && newMapHost(e.target) === g.host &&
+        e.pointerType !== "mouse") e.preventDefault();
+  }, true);
 
   function buildSettings(){
     var showSize=CONFIG.sizeControl,showMap=CONFIG.mapDefaultToggle;if(!showSize&&!showMap)return;if(!document.body||document.getElementById("sm-settings"))return;

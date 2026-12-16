@@ -14,6 +14,20 @@ function harness(hash = '#!/map/shardX', config = {}) {
   const events = [], zoom = [], roomClicks = [], moves = [], handlers = {};
   const store = new Map();
   let down = false, previous = null, moved = false, reloads = 0;
+  let now = 0, nextTimer = 1, hoverRoom = null, hoverCount = 0, tooltipRoom = null, shown = false;
+  const timers = new Map(), frames = [];
+  function schedule(fn, ms) { const id = nextTimer++; timers.set(id, {fn, at: now + ms}); return id; }
+  function advance(ms, runTimers = true) {
+    const end = now + ms;
+    while (runTimers) {
+      const next = [...timers].sort((a,b) => a[1].at - b[1].at)[0];
+      if (!next || next[1].at > end) break;
+      now = next[1].at;
+      timers.delete(next[0]);
+      next[1].fn();
+    }
+    now = end;
+  }
   const renderer = {
     size: { width: 100, height: 100 },
     zoomAt(ratio, point) { zoom.push([ratio, Array.from(point)]); }
@@ -27,6 +41,17 @@ function harness(hash = '#!/map/shardX', config = {}) {
     // contract: a second mousemove cancels click and produces a delta.
     dispatchEvent(e) {
       events.push([e.type, e.clientX, e.clientY]);
+      // Native map hover deduplicates identical rooms, and MapComponent
+      // skips its first roomOver emission.
+      if (e.type === 'mousemove') {
+        const room = Math.floor((e.clientX - 20) / 50) + ',' + Math.floor((e.clientY - 40) / 50);
+        if (room !== hoverRoom) {
+          hoverRoom = room;
+          if (++hoverCount > 1) tooltipRoom = room;
+        }
+      }
+      if (e.type === 'mouseover') shown = true;
+      if (e.type === 'mouseout') shown = false;
       if (e.type === 'mousedown') { down = true; previous = null; moved = false; }
       if (e.type === 'mousemove' && down) {
         if (previous) {
@@ -42,8 +67,9 @@ function harness(hash = '#!/map/shardX', config = {}) {
     }
   };
   const ctx = vm.createContext({
-    CONFIG: { newMapGestures: true, newMapPinchRatio: 1.05, worldMapPanThreshold: 5, invertPinch: false, ...config },
+    CONFIG: { newMapGestures: true, newMapPinchRatio: 1.05, newMapLongPressMs: 500, worldMapPanThreshold: 5, invertPinch: false, ...config },
     pickerInfo: {}, window: {},
+    setTimeout: schedule, clearTimeout: id => timers.delete(id), requestAnimationFrame: fn => frames.push(fn),
     document: { addEventListener: (type, callback) => { handlers[type] = callback; } },
     MouseEvent: class { constructor(type, init) { Object.assign(this, init, {type}); } },
     touchDist: (a,b) => Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY),
@@ -54,13 +80,14 @@ function harness(hash = '#!/map/shardX', config = {}) {
   vm.runInContext(section('  var LEGACY_MAP_KEY =', '  buildSettings();'), ctx);
   const point = (x, y) => ({clientX:x, clientY:y});
   function touch(type, touches, changedTouches = [], target = host) {
-    const e = {type, target, touches, changedTouches, cancelable:true,
+    const e = {type, target, touches, changedTouches, cancelable:true, timeStamp:now,
       preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; }};
     handlers[type](e);
     return e;
   }
   return {events, zoom, roomClicks, moves, point, host, renderer, touch, ctx, store, handlers,
-    reloads: () => reloads, isDown: () => down};
+    reloads: () => reloads, isDown: () => down, advance, flushFrame: () => frames.splice(0).forEach(fn => fn()),
+    tooltip: () => ({shown, room:tooltipRoom}), pendingTimers: () => timers.size};
 }
 
 for (const hash of ['#!/map/shardX', '#!/map2/shardSeason']) {
@@ -159,6 +186,91 @@ test('inverted pinch follows configuration', () => {
   h.touch('touchstart', [a,b]);
   h.touch('touchmove',[a,h.point(225,100)]);
   assert.deepEqual(h.zoom, [[0.8,[142.5,60]]]);
+});
+
+test('first long press shows the exact room, stays visible on release, and never clicks', () => {
+  const h = harness(), p = h.point(120,140);
+  h.touch('touchstart',[p]);
+  h.advance(499);
+  assert.deepEqual(h.events, []);
+  h.advance(1);
+  h.flushFrame();
+  assert.deepEqual(h.tooltip(), {shown:true, room:'2,2'});
+  assert.equal(h.pendingTimers(),0);
+  h.touch('touchend',[],[p]);
+  assert.deepEqual(h.tooltip(), {shown:true, room:'2,2'});
+  assert.deepEqual(h.roomClicks, []);
+  assert.ok(!h.events.some(e => e[0] === 'mousedown' || e[0] === 'mouseup'));
+});
+
+test('next touch dismisses inspection, then a short tap still enters the room', () => {
+  const h = harness(), p = h.point(120,140), next = h.point(180,150);
+  h.touch('touchstart',[p]); h.advance(500); h.touch('touchend',[],[p]);
+  h.touch('touchstart',[next]);
+  assert.equal(h.tooltip().shown,false);
+  h.advance(50); h.touch('touchend',[],[next]); h.advance(1000); h.flushFrame();
+  assert.deepEqual(h.roomClicks,[[180,150]]);
+  assert.equal(h.tooltip().shown,false);
+});
+
+test('drag cancels the hold timer before the deadline', () => {
+  const h = harness(), p = h.point(120,140), next = h.point(140,150);
+  h.touch('touchstart',[p]); h.advance(200); h.touch('touchmove',[next]);
+  h.advance(800); h.touch('touchend',[],[next]);
+  assert.equal(h.tooltip().shown,false);
+  assert.deepEqual(h.moves,[[20,10]]);
+  assert.deepEqual(h.roomClicks,[]);
+});
+
+test('pinch cancels the hold timer before the deadline', () => {
+  const h = harness(), p = h.point(120,140), q = h.point(220,140);
+  h.touch('touchstart',[p]); h.advance(200); h.touch('touchstart',[p,q],[q]);
+  h.advance(800); h.touch('touchend',[p],[q]); h.touch('touchend',[],[p]);
+  assert.equal(h.tooltip().shown,false);
+  assert.deepEqual(h.events,[]);
+});
+
+test('drag after inspection dismisses tooltip without entering', () => {
+  const h = harness(), p = h.point(120,140), next = h.point(140,150);
+  h.touch('touchstart',[p]); h.advance(500); h.touch('touchmove',[next]); h.flushFrame();
+  assert.equal(h.tooltip().shown,false);
+  h.touch('touchend',[],[next]);
+  assert.deepEqual(h.moves,[[20,10]]);
+  assert.deepEqual(h.roomClicks,[]);
+});
+
+test('a canceled or detached hold cannot display a tooltip later', () => {
+  const h = harness(), p = h.point(120,140);
+  h.touch('touchstart',[p]); h.advance(300); h.touch('touchcancel',[],[p]); h.advance(300);
+  assert.deepEqual(h.events,[]);
+  h.touch('touchstart',[p]); h.host.isConnected = false; h.advance(500);
+  assert.deepEqual(h.events,[]);
+});
+
+test('hold with delayed timer still inspects on finger release', () => {
+  const h = harness(), p = h.point(120,140);
+  h.touch('touchstart',[p]); h.advance(600,false); h.touch('touchend',[],[p]);
+  assert.deepEqual(h.tooltip(),{shown:true,room:'2,2'});
+  assert.deepEqual(h.roomClicks,[]);
+  assert.equal(h.pendingTimers(),0);
+});
+
+test('touch on a map overlay dismisses pinned info without swallowing its event', () => {
+  const h = harness(), p = h.point(120,140);
+  h.touch('touchstart',[p]); h.advance(500); h.touch('touchend',[],[p]);
+  const e = h.touch('touchstart',[p],[],{closest:()=>null});
+  assert.equal(h.tooltip().shown,false);
+  assert.equal(e.prevented,undefined);
+});
+
+test('native context menu is suppressed for ongoing touch inspection, not mouse input', () => {
+  const h = harness(), p = h.point(120,140);
+  h.touch('touchstart',[p]); h.advance(500);
+  for (const pointerType of ['touch','mouse']) {
+    const e = {target:h.host,pointerType,preventDefault(){this.prevented=true;}};
+    h.handlers.contextmenu(e);
+    assert.equal(!!e.prevented,pointerType==='touch');
+  }
 });
 
 test('native preference is authoritative; stale userscript setting is ignored', () => {
