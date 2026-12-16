@@ -8,6 +8,7 @@ A userscript that makes the [Screeps](https://screeps.com/) web client easier to
 - Touch-friendly same-tile object picker
 - Room-edge navigation
 - Touch pan and pinch zoom for world maps
+- Long press a room on the new map to show its native room-info tooltip
 - Touch resize for Script / Console / Memory
 - Mobile navbar and room-control layout fixes
 - Switch between the new WebGL map and classic map
@@ -36,6 +37,8 @@ Use Safari with the **Userscripts** extension:
 ## Usage
 
 Tap the floating **⚙** button to change UI size or switch between the new and classic world maps. The map choice uses Screeps’ native preference and reloads the client. Old userscript URL preferences are no longer enforced.
+
+On the new map, tap to enter a room; hold for 500 ms to inspect its room info without entering. The tooltip stays visible until the next touch. Dragging or pinching cancels inspection.
 
 Most behavior can also be changed in the `CONFIG` block near the top of `screeps-mobile.user.js`.
 
