@@ -67,7 +67,7 @@ function harness(hash = '#!/map/shardX', config = {}) {
     }
   };
   const ctx = vm.createContext({
-    CONFIG: { newMapGestures: true, newMapPinchRatio: 1.05, newMapLongPressMs: 500, worldMapPanThreshold: 5, invertPinch: false, ...config },
+    CONFIG: { newMapGestures: true, newMapPinchRatio: 1.05, newMapLongPressMs: 500, newMapInspectSlop: 12, worldMapPanThreshold: 5, invertPinch: false, ...config },
     pickerInfo: {}, window: {},
     setTimeout: schedule, clearTimeout: id => timers.delete(id), requestAnimationFrame: fn => frames.push(fn),
     document: { addEventListener: (type, callback) => { handlers[type] = callback; } },
@@ -230,13 +230,46 @@ test('pinch cancels the hold timer before the deadline', () => {
   assert.deepEqual(h.events,[]);
 });
 
-test('drag after inspection dismisses tooltip without entering', () => {
-  const h = harness(), p = h.point(120,140), next = h.point(140,150);
-  h.touch('touchstart',[p]); h.advance(500); h.touch('touchmove',[next]); h.flushFrame();
-  assert.equal(h.tooltip().shown,false);
-  h.touch('touchend',[],[next]);
-  assert.deepEqual(h.moves,[[20,10]]);
+test('finger jitter after inspection keeps tooltip visible and map still', () => {
+  const h = harness(), p = h.point(120,140), jitter = h.point(128,146);
+  h.touch('touchstart',[p]); h.advance(500); h.flushFrame();
+  const count = h.events.length;
+  h.touch('touchmove',[jitter]);
+  assert.deepEqual(h.tooltip(),{shown:true,room:'2,2'});
+  assert.equal(h.events.length,count);
+  h.touch('touchend',[],[jitter]);
+  assert.equal(h.tooltip().shown,true);
+  assert.deepEqual(h.moves,[]);
   assert.deepEqual(h.roomClicks,[]);
+});
+
+test('sliding during inspection updates the room without moving the map', () => {
+  const h = harness(), p = h.point(120,140), next = h.point(180,150);
+  h.touch('touchstart',[p]); h.advance(500);
+  h.touch('touchmove',[next]); h.flushFrame();
+  assert.deepEqual(h.tooltip(),{shown:true,room:'3,2'});
+  h.touch('touchend',[],[next]);
+  assert.deepEqual(h.tooltip(),{shown:true,room:'3,2'});
+  assert.deepEqual(h.moves,[]);
+  assert.deepEqual(h.roomClicks,[]);
+  assert.ok(!h.events.some(e => e[0] === 'mousedown' || e[0] === 'mouseup'));
+});
+
+test('sliding outside map keeps the last room tooltip and never starts panning', () => {
+  const h = harness(), p = h.point(120,140), outside = h.point(15,140);
+  h.touch('touchstart',[p]); h.advance(500); h.flushFrame();
+  h.touch('touchmove',[outside]); h.touch('touchend',[],[outside]);
+  assert.deepEqual(h.tooltip(),{shown:true,room:'2,2'});
+  assert.deepEqual(h.moves,[]);
+});
+
+test('pinch after held inspection still dismisses info and zooms; next drag works', () => {
+  const h = harness(), a = h.point(120,140), b = h.point(220,140), c = h.point(240,140);
+  h.touch('touchstart',[a]); h.advance(500); h.touch('touchstart',[a,b],[b]);
+  h.touch('touchmove',[a,c]); h.touch('touchend',[a],[c]); h.touch('touchend',[],[a]);
+  assert.equal(h.tooltip().shown,false); assert.equal(h.zoom.length,1);
+  h.touch('touchstart',[a]); h.touch('touchmove',[b]); h.touch('touchend',[],[b]);
+  assert.deepEqual(h.moves,[[100,0]]); assert.deepEqual(h.roomClicks,[]);
 });
 
 test('a canceled or detached hold cannot display a tooltip later', () => {
