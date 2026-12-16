@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Screeps Mobile UX
 // @namespace    harabi.screeps.mobile
-// @version      0.10.1
+// @version      0.10.2
 // @description  Mobile UX fixes for screeps.com: room-edge navigation, map touch controls, visible navbar status, spaced room controls, touch resize, same-tile picker, larger UI.
 // @author       sy-harabi
 // @license      MIT
@@ -34,7 +34,7 @@
 (function () {
   "use strict";
 
-  var SM_VERSION = "0.10.1";
+  var SM_VERSION = "0.10.2";
 
   var CONFIG = {
     touchOnly: true,
@@ -57,6 +57,7 @@
     newMapGestures: true,
     newMapPinchRatio: 1.05,
     newMapLongPressMs: 500,
+    newMapInspectSlop: 12,
     sizeControl: true,
     sizeControlRight: 52,
     sizeControlBottom: 8,
@@ -741,7 +742,7 @@
     newMapMouse(g, "mouseover", point); // native tooltip visibility
     // Recalculate the native tooltip position after its contents have rendered.
     requestAnimationFrame(function () {
-      if (newMapTooltip === g && newMapGestureValid(g)) newMapMouse(g, "mousemove", point);
+      if (newMapTooltip === g && newMapGestureValid(g)) newMapMouse(g, "mousemove", g.last);
     });
     pickerInfo.lastNewMap = "long press";
   }
@@ -813,7 +814,20 @@
 
     if (e.touches.length !== 1) return;
     var t = e.touches[0];
-    if (g.mode === "pending" || g.mode === "hold") {
+    // A confirmed hold is an inspection gesture until the finger is lifted.
+    // Do not reinterpret finger jitter as a drag. Sliding farther updates
+    // the native hover target without moving the map or hiding the tooltip.
+    if (g.mode === "hold") {
+      if (Math.hypot(t.clientX - g.last.clientX, t.clientY - g.last.clientY) <= CONFIG.newMapInspectSlop) return;
+      var bounds = g.host.getBoundingClientRect();
+      if (t.clientX < bounds.left || t.clientY < bounds.top ||
+          t.clientX >= bounds.left + bounds.width || t.clientY >= bounds.top + bounds.height) return;
+      g.last = t;
+      newMapMouse(g, "mousemove", t);
+      pickerInfo.lastNewMap = "inspect slide";
+      return;
+    }
+    if (g.mode === "pending") {
       if (Math.hypot(t.clientX - g.start.clientX, t.clientY - g.start.clientY) <= CONFIG.worldMapPanThreshold) {
         g.last = t;
         return;

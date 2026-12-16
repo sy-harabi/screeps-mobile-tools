@@ -38,7 +38,7 @@ Use Safari with the **Userscripts** extension:
 
 Tap the floating **⚙** button to change UI size or switch between the new and classic world maps. The map choice uses Screeps’ native preference and reloads the client. Old userscript URL preferences are no longer enforced.
 
-On the new map, tap to enter a room; hold for 500 ms to inspect its room info without entering. The tooltip stays visible until the next touch. Dragging or pinching cancels inspection.
+On the new map, tap to enter a room; hold for 500 ms to inspect its room info without entering. After inspection begins, small finger movements are ignored and sliding farther inspects other rooms instead of panning. The tooltip stays visible after release until the next touch; pinching cancels inspection. To pan, lift your finger and start a new drag.
 
 Most behavior can also be changed in the `CONFIG` block near the top of `screeps-mobile.user.js`.
 
