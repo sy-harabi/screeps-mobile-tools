@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Screeps Mobile UX
 // @namespace    harabi.screeps.mobile
-// @version      0.9.9
+// @version      0.10.0
 // @description  Mobile UX fixes for screeps.com: room-edge navigation, map touch controls, visible navbar status, spaced room controls, touch resize, same-tile picker, larger UI.
 // @author       sy-harabi
 // @license      MIT
@@ -15,7 +15,7 @@
 // ==/UserScript==
 
 /*
- * Built against the live screeps.com old client (build.min.js, 2026-07).
+ * Room/legacy UI: build.min.js (2026-07). World map: app2/main.js (2026-12).
  * Facts this script relies on (verified in the served bundle/templates):
  *  - Same-tile picker: `.view-popup` (ViewPopup controller) already lists all
  *    objects on a clicked tile when there is more than one; it is just too
@@ -34,7 +34,7 @@
 (function () {
   "use strict";
 
-  var SM_VERSION = "0.9.9";
+  var SM_VERSION = "0.10.0";
 
   var CONFIG = {
     touchOnly: true,
@@ -54,11 +54,8 @@
     roomTapThreshold: 12,
     worldMapPan: true,
     worldMapPanThreshold: 5,
-    map2Pan: true,
-    map2Zoom: true,
-    map2InvertX: false,
-    map2InvertY: false,
-    map2TouchAction: true,
+    newMapGestures: true,
+    newMapPinchRatio: 1.05,
     sizeControl: true,
     sizeControlRight: 52,
     sizeControlBottom: 8,
@@ -91,8 +88,8 @@
     (CONFIG.uiScale !== 1
       ? ".editor-panel .tab-content .tab-pane:not(:first-child), section.room aside .aside-content { zoom:" + CONFIG.uiScale + ";}\n"
       : "") +
-    (CONFIG.map2TouchAction || CONFIG.map2Pan || CONFIG.map2Zoom
-      ? "app-world-map-map,app-world-map-map canvas,app-world-map-base,app-world-map-base canvas { touch-action:none!important;}\n"
+    (CONFIG.newMapGestures
+      ? "app-world-map-map,app-world-map-map canvas { touch-action:none!important;}\n"
       : "") +
     "}";
 
@@ -654,9 +651,9 @@
   function endWmPan(e) {
     if (!wmPan) return;
     var t=e.changedTouches&&e.changedTouches[0], point=t||wmPan.last;
-    if (wmPan.moved) {
+    if (wmPan.moved || e.type === "touchcancel") {
       fireMouse("mouseup", wmPan.target, point);
-      pickerInfo.lastWmPan = "drag";
+      pickerInfo.lastWmPan = e.type === "touchcancel" ? "cancel" : "drag";
     } else {
       var target=worldMapMouseTarget(point,wmPan.target);
       fireMouse("mousemove", target, point);
@@ -669,34 +666,141 @@
   document.addEventListener("touchend", endWmPan, {capture:true,passive:true});
   document.addEventListener("touchcancel", endWmPan, {capture:true,passive:true});
 
-  var MAP2_MIN_SCALE=0.4, MAP2_MAX_SCALE=5; pickerInfo.lastMap2="-";
-  function onMap2(){return(location.hash||"").indexOf("#!/map2")===0;}
-  function map2Ctx(){
-    if(!window.ng||typeof window.ng.probe!=="function")return null;
-    var base=null,mc=null;
-    try{var baseEl=document.querySelector("app-world-map-base"),d=baseEl&&window.ng.probe(baseEl);base=(d&&d.componentInstance)||null;}catch(e){}
-    try{if(base&&base.mapRef&&base.mapRef.screepsMap)mc=base.mapRef.screepsMap._mapContainer||null;if(!mc){var mapEl=document.querySelector("app-world-map-map"),dm=mapEl&&window.ng.probe(mapEl),mapComp=dm&&dm.componentInstance;if(mapComp&&mapComp.screepsMap)mc=mapComp.screepsMap._mapContainer||null;}}catch(e){}
-    if(!base&&!mc)return null;return{base:base,mc:mc};
+  // The released WebGL map is normally #!/map (the two route names swap
+  // when USE_LEGACY_WORLD_MAP is set). Detect the actual map surface instead.
+  // The renderer exposes its container on the host under @screeps/map.
+  var NEW_MAP_SEL = "app-world-map-map";
+  var NEW_MAP_RENDERER_KEY = "@screeps/map";
+  var newMapGesture = null;
+  pickerInfo.lastNewMap = "-";
+
+  function newMapRenderer(host) {
+    var renderer = host && host[NEW_MAP_RENDERER_KEY];
+    return renderer && renderer.size && typeof renderer.zoomAt === "function" ? renderer : null;
   }
-  function map2PxPerRoom(mc){try{var b=mc&&mc.getBound();if(!b)return null;var px=[];if(b.width>2)px.push(mc._width/(b.width-2));if(b.height>2)px.push(mc._height/(b.height-2));if(!px.length)return null;return px.reduce(function(a,c){return a+c;},0)/px.length;}catch(e){return null;}}
-  function map2Center(ctx){try{var c=ctx.mc&&ctx.mc.getCenter&&ctx.mc.getCenter();if(c&&c.length===2)return[c[0],c[1]];}catch(e){}return null;}
-  function map2Scale(ctx){try{if(ctx.mc&&ctx.mc._scaleSbj)return ctx.mc._scaleSbj.getValue();}catch(e){}try{if(ctx.base&&ctx.base._scaleSbj)return ctx.base._scaleSbj.getValue();}catch(e){}return null;}
-  function map2Redraw(ctx){try{if(ctx.base&&ctx.base.onBound&&ctx.mc&&ctx.mc.getBound){var b=ctx.mc.getBound();if(b)ctx.base.onBound(b);}}catch(e){}}
-  function map2SetCenter(ctx,xy){try{if(ctx.mc&&ctx.mc.setCenter)ctx.mc.setCenter(xy);}catch(e){}map2Redraw(ctx);}
-  function map2SetScale(ctx,s){try{if(ctx.mc&&ctx.mc.setScale)ctx.mc.setScale(s);}catch(e){}try{if(ctx.base&&ctx.base.onChangeScale)ctx.base.onChangeScale(s);}catch(e){}map2Redraw(ctx);}
-  var m2=null;
-  document.addEventListener("touchstart",function(e){
-    if(!CONFIG.map2Pan&&!CONFIG.map2Zoom)return;if(!onMap2())return;if(!(e.target.closest&&e.target.closest("app-world-map-base")))return;var ctx=map2Ctx();if(!ctx)return;
-    if(e.touches.length===2&&CONFIG.map2Zoom){var a=e.touches[0],b=e.touches[1];m2={mode:"pinch",ctx:ctx,startDist:Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY),startScale:map2Scale(ctx)||1};pickerInfo.lastMap2="pinch start s="+m2.startScale;e.preventDefault();e.stopPropagation();return;}
-    if(e.touches.length===1&&CONFIG.map2Pan){var t=e.touches[0];m2={mode:"pan",ctx:ctx,x:t.clientX,y:t.clientY,startCenter:map2Center(ctx),pxPerRoom:map2PxPerRoom(ctx.mc),moved:false};pickerInfo.lastMap2="pan start c="+JSON.stringify(m2.startCenter)+" ppr="+(m2.pxPerRoom?m2.pxPerRoom.toFixed(1):"?");}
-  },{capture:true,passive:false});
-  document.addEventListener("touchmove",function(e){
-    if(!m2)return;var ctx=m2.ctx;
-    if(m2.mode==="pinch"){if(e.touches.length!==2)return;e.preventDefault();e.stopPropagation();var a=e.touches[0],b=e.touches[1],d=Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY);if(!(m2.startDist>0))return;var ratio=CONFIG.invertPinch?m2.startDist/d:d/m2.startDist;var lo=(ctx.base&&ctx.base.MIN_SCALE)||MAP2_MIN_SCALE,hi=(ctx.base&&ctx.base.MAX_SCALE)||MAP2_MAX_SCALE,s=m2.startScale*ratio;s=Math.round(Math.max(lo,Math.min(hi,s))*100)/100;map2SetScale(ctx,s);pickerInfo.lastMap2="pinch s="+s;return;}
-    if(e.touches.length!==1)return;var t=e.touches[0],dx=t.clientX-m2.x,dy=t.clientY-m2.y;if(!m2.moved&&(Math.abs(dx)>CONFIG.worldMapPanThreshold||Math.abs(dy)>CONFIG.worldMapPanThreshold))m2.moved=true;if(!m2.moved)return;e.preventDefault();e.stopPropagation();if(!m2.startCenter||!m2.pxPerRoom)return;var ppr=m2.pxPerRoom,sx=CONFIG.map2InvertX?-dx:dx,sy=CONFIG.map2InvertY?-dy:dy,nx=m2.startCenter[0]-sx/ppr,ny=m2.startCenter[1]-sy/ppr;map2SetCenter(ctx,[nx,ny]);pickerInfo.lastMap2="pan d="+Math.round(dx)+","+Math.round(dy)+" -> "+nx.toFixed(1)+","+ny.toFixed(1);
-  },{capture:true,passive:false});
-  function endMap2(){if(!m2)return;if(m2.mode==="pan")pickerInfo.lastMap2=m2.moved?"pan end":"tap";m2=null;}
-  document.addEventListener("touchend",endMap2,{capture:true,passive:true});document.addEventListener("touchcancel",endMap2,{capture:true,passive:true});
+
+  function newMapHost(target) {
+    var host = target && target.closest && target.closest(NEW_MAP_SEL);
+    return newMapRenderer(host) ? host : null;
+  }
+
+  function consumeMapTouch(e) {
+    if (e.cancelable) e.preventDefault();
+    e.stopPropagation();
+  }
+
+  function newMapGestureValid(g) {
+    return g.host.isConnected && newMapRenderer(g.host) === g.renderer;
+  }
+
+  // Use the renderer's mouse path for taps and drags. It already handles
+  // scale-dependent movement, room hit-testing, bounds and redraws. Delay
+  // mousedown until a drag or tap is confirmed so a pinch cannot open a room.
+  function newMapMouse(g, type, point) {
+    g.host.dispatchEvent(new MouseEvent(type, {
+      bubbles: true, cancelable: true, view: window, button: 0,
+      buttons: type === "mousedown" || type === "mousemove" && g.mode === "pan" ? 1 : 0,
+      clientX: point.clientX, clientY: point.clientY
+    }));
+  }
+
+  function finishNewMapDrag(g) {
+    if (g.mode === "pan" && newMapGestureValid(g)) {
+      newMapMouse(g, "mouseup", g.last);
+    }
+  }
+
+  function beginNewMapPinch(g, touches) {
+    finishNewMapDrag(g);
+    g.mode = touches.length === 2 ? "pinch" : "blocked";
+    g.distance = g.mode === "pinch" ? touchDist(touches[0], touches[1]) : 0;
+    pickerInfo.lastNewMap = g.mode + " start";
+  }
+
+  function startNewMapTouch(e) {
+    if (!CONFIG.newMapGestures) return;
+    var g = newMapGesture;
+    if (g && !newMapGestureValid(g)) newMapGesture = g = null;
+    if (!g) {
+      var host = newMapHost(e.target);
+      if (!host || !e.touches.length) return;
+      g = newMapGesture = {
+        host: host, renderer: newMapRenderer(host), mode: "pending",
+        start: e.touches[0], last: e.touches[0]
+      };
+    }
+    consumeMapTouch(e);
+    if (e.touches.length > 1) beginNewMapPinch(g, e.touches);
+  }
+
+  function moveNewMapTouch(e) {
+    var g = newMapGesture;
+    if (!g) return;
+    if (!newMapGestureValid(g)) { newMapGesture = null; return; }
+    consumeMapTouch(e);
+    if (g.mode === "blocked") return;
+    if (e.touches.length !== 1 && g.mode !== "pinch") beginNewMapPinch(g, e.touches);
+
+    if (g.mode === "pinch") {
+      if (e.touches.length !== 2) return;
+      var a = e.touches[0], b = e.touches[1], distance = touchDist(a, b);
+      if (!(distance > 0)) return;
+      if (!(g.distance > 0)) { g.distance = distance; return; }
+      var ratio = distance / g.distance;
+      if (Math.abs(Math.log(ratio)) < Math.log(CONFIG.newMapPinchRatio)) return;
+      var rect = g.host.getBoundingClientRect();
+      var cursor = [(a.clientX + b.clientX) / 2 - rect.left, (a.clientY + b.clientY) / 2 - rect.top];
+      // zoomAt accepts a multiplicative zoom ratio, not the 0–100 slider value.
+      // It applies native zoom limits, animation and cursor anchoring.
+      g.renderer.zoomAt(CONFIG.invertPinch ? 1 / ratio : ratio, cursor);
+      g.distance = distance;
+      pickerInfo.lastNewMap = "pinch ratio=" + ratio.toFixed(3);
+      return;
+    }
+
+    if (e.touches.length !== 1) return;
+    var t = e.touches[0];
+    if (g.mode === "pending") {
+      if (Math.hypot(t.clientX - g.start.clientX, t.clientY - g.start.clientY) <= CONFIG.worldMapPanThreshold) return;
+      g.mode = "pan";
+      newMapMouse(g, "mousedown", g.start);
+      // Native drag tracking is pairwise: seed the first move at the start point.
+      newMapMouse(g, "mousemove", g.start);
+    }
+    newMapMouse(g, "mousemove", t);
+    g.last = t;
+    pickerInfo.lastNewMap = "pan";
+  }
+
+  function endNewMapTouch(e) {
+    var g = newMapGesture;
+    if (!g) return;
+    if (!newMapGestureValid(g)) { newMapGesture = null; return; }
+    consumeMapTouch(e);
+    if (e.type === "touchcancel" || e.touches.length) {
+      finishNewMapDrag(g);
+      g.mode = "blocked"; // never turn a remaining pinch finger into a tap
+      if (e.touches.length === 0) newMapGesture = null;
+      pickerInfo.lastNewMap = "cancel/multitouch end";
+      return;
+    }
+    newMapGesture = null;
+    if (g.mode === "pending" && e.changedTouches.length === 1) {
+      var t = e.changedTouches[0];
+      if (Math.hypot(t.clientX - g.start.clientX, t.clientY - g.start.clientY) <= CONFIG.worldMapPanThreshold) {
+        newMapMouse(g, "mousedown", t);
+        newMapMouse(g, "mouseup", t);
+        pickerInfo.lastNewMap = "tap";
+      }
+    } else {
+      finishNewMapDrag(g);
+    }
+  }
+
+  document.addEventListener("touchstart", startNewMapTouch, {capture:true, passive:false});
+  document.addEventListener("touchmove", moveNewMapTouch, {capture:true, passive:false});
+  document.addEventListener("touchend", endNewMapTouch, {capture:true, passive:false});
+  document.addEventListener("touchcancel", endNewMapTouch, {capture:true, passive:false});
 
   function buildSettings(){
     var showSize=CONFIG.sizeControl,showMap=CONFIG.mapDefaultToggle;if(!showSize&&!showMap)return;if(!document.body||document.getElementById("sm-settings"))return;
@@ -704,30 +808,63 @@
     function mkRow(labelText){var row=document.createElement("div");row.style.cssText="display:flex;align-items:center;gap:6px;";var l=document.createElement("span");l.textContent=labelText;l.style.cssText="min-width:40px;color:#9bd;font:12px/1 sans-serif;";row.appendChild(l);return row;}
     var wrap=document.createElement("div");wrap.id="sm-settings";wrap.style.cssText="position:fixed;right:"+CONFIG.sizeControlRight+"px;bottom:"+CONFIG.sizeControlBottom+"px;z-index:99990;display:flex;flex-direction:column;align-items:flex-end;gap:6px;";
     var panel=document.createElement("div");panel.style.cssText="display:none;flex-direction:column;gap:8px;padding:8px 10px;background:rgba(22,22,22,.96);border:1px solid #666;border-radius:10px;";
-    if(showMap){var mapRow=mkRow("Map"),mapOpts=[["auto",null],["classic","map"],["alpha","map2"]],mapBtns=[];var syncMap=function(){var cur=getMapPref();mapBtns.forEach(function(b){var on=(b.getAttribute("data-pref")||"")===(cur||"");b.style.background=on?"#2d6cdf":"#3a3a3a";b.style.borderColor=on?"#5a8ff0":"#666";});};mapOpts.forEach(function(o){var b=mkBtn(o[0],false);b.setAttribute("data-pref",o[1]||"");b.addEventListener("click",function(){setMapPref(o[1]);syncMap();enforceMapPref();});mapBtns.push(b);mapRow.appendChild(b);});syncMap();panel.appendChild(mapRow);}
+    if (showMap) {
+      var mapRow = mkRow("Map");
+      ["new", "classic"].forEach(function (mode) {
+        var btn = mkBtn(mode, false);
+        var active = getWorldMapMode() === mode;
+        btn.style.background = active ? "#2d6cdf" : "#3a3a3a";
+        btn.style.borderColor = active ? "#5a8ff0" : "#666";
+        btn.addEventListener("click", function () { setWorldMapMode(mode); });
+        mapRow.appendChild(btn);
+      });
+      panel.appendChild(mapRow);
+    }
     if(showSize){var sizeRow=mkRow("Size"),minus=mkBtn("A−",true),label=document.createElement("span");label.id="sm-size-label";label.style.cssText="min-width:44px;text-align:center;color:#ddd;font:15px/1 sans-serif;";var plus=mkBtn("A＋",true),reset=mkBtn("↺",true),refresh=function(){smRefreshSizeLabel();},step=function(deltaScale){var s=1280/smCurrentWidth();s=Math.max(1,Math.min(3,Math.round((s+deltaScale)*10)/10));smApplyViewport(smClampWidth(1280/s),true);refresh();};minus.addEventListener("click",function(){step(-.1);});plus.addEventListener("click",function(){step(.1);});reset.addEventListener("click",function(){smResetViewport();refresh();});refresh();sizeRow.appendChild(minus);sizeRow.appendChild(label);sizeRow.appendChild(plus);sizeRow.appendChild(reset);panel.appendChild(sizeRow);}
     var toggle=mkBtn("⚙",true);toggle.style.borderRadius="50%";toggle.style.opacity=".85";toggle.addEventListener("click",function(){var open=panel.style.display!=="none";panel.style.display=open?"none":"flex";});wrap.appendChild(panel);wrap.appendChild(toggle);document.body.appendChild(wrap);
   }
 
-  var MAP_PREF_KEY="sm.defaultMap";
-  function getMapPref(){try{var v=localStorage.getItem(MAP_PREF_KEY);return v==="map"||v==="map2"?v:null;}catch(e){return null;}}
-  function setMapPref(v){try{if(v)localStorage.setItem(MAP_PREF_KEY,v);else localStorage.removeItem(MAP_PREF_KEY);}catch(e){}resetMapEnforceGuard(v);}
-  function parseMapHash(hash){var m=(hash||"").match(/^#!\/map(2)?($|[\/?].*)$/);return m?{isMap2:m[1]==="2",rest:m[2]||""}:null;}
-  function buildMapTarget(want2,rest){var shard="",sm=(rest||"").match(/^\/([^/?#]+)/);if(sm)shard=sm[1];var pos="",pm=(rest||"").match(/[?&]pos=([^&#]+)/);if(pm)pos=pm[1];var t="#!/map"+(want2?"2":"");if(shard)t+="/"+shard;if(want2&&pos)t+="?pos="+pos;return t;}
-  var MAP_HANDOFF_WINDOW_MS=2500,mapEnforceState={pref:null,pending:null,blockedSource:null},mapEnforceLastReason="idle";
-  function resetMapEnforceGuard(pref){mapEnforceState={pref:pref==="map"||pref==="map2"?pref:null,pending:null,blockedSource:null};mapEnforceLastReason="preference-reset";}
-  function mapEnforceTransition(state,pref,hash,now,windowMs){
-    pref=pref==="map"||pref==="map2"?pref:null;hash=hash||"";var pending=state&&state.pending;var next={pref:state&&state.pref?state.pref:null,pending:pending?{source:pending.source,target:pending.target,time:pending.time,accepted:!!pending.accepted}:null,blockedSource:(state&&state.blockedSource)||null};
-    if(next.pref!==pref){next.pref=pref;next.pending=null;next.blockedSource=null;}if(!pref)return{state:next,target:null,reason:"auto"};
-    if(next.blockedSource){if(hash===next.blockedSource)return{state:next,target:null,reason:"source-blocked"};next.blockedSource=null;next.pending=null;}
-    pending=next.pending;if(pending){var age=now-pending.time;if(age<0||age>windowMs)next.pending=null;else if(hash===pending.target){pending.accepted=true;return{state:next,target:null,reason:"target-accepted"};}else if(hash===pending.source){if(pending.accepted){next.pending=null;next.blockedSource=hash;return{state:next,target:null,reason:"source-reverted"};}return{state:next,target:null,reason:"handoff-pending"};}else{var arrivedRoute=parseMapHash(hash);if(arrivedRoute&&arrivedRoute.isMap2===(pref==="map2")){pending.accepted=true;return{state:next,target:null,reason:"target-normalized"};}next.pending=null;}}
-    var route=parseMapHash(hash);if(!route)return{state:next,target:null,reason:"unrelated"};if(route.isMap2===(pref==="map2"))return{state:next,target:null,reason:"preferred"};var target=buildMapTarget(pref==="map2",route.rest);next.pending={source:hash,target:target,time:now,accepted:false};return{state:next,target:target,reason:"replace"};
+  // Match the client's own "Switch to the old/new map" actions. Route
+  // registration happens at boot, so switching the renderer requires reload.
+  // Ignore sm.defaultMap from older userscripts: it encoded obsolete URLs.
+  var LEGACY_MAP_KEY = "USE_LEGACY_WORLD_MAP";
+  function getWorldMapMode() {
+    try { return localStorage.getItem(LEGACY_MAP_KEY) ? "classic" : "new"; }
+    catch (e) { return null; }
   }
-  function enforceMapPref(){var pref=getMapPref(),result=mapEnforceTransition(mapEnforceState,pref,location.hash,Date.now(),MAP_HANDOFF_WINDOW_MS);mapEnforceState=result.state;mapEnforceLastReason=result.reason;if(result.target)location.replace(result.target);}
-  window.addEventListener("hashchange",enforceMapPref);enforceMapPref();
-  function currentShard(){var m=(location.hash||"").match(/(shard[^/?#]+)/i);return m?m[1]:"";}
-  function roomToMap2Hash(){var shard=currentShard(),t="#!/map2"+(shard?"/"+shard:"");var rm=(location.hash||"").match(/([WE])(\d+)([NS])(\d+)/i);if(rm){var x=(rm[1].toUpperCase()==="E"?1:-1)*(parseInt(rm[2],10)+.5),y=(rm[3].toUpperCase()==="S"?1:-1)*(parseInt(rm[4],10)+.5);t+="?pos="+x+","+y;}return t;}
-  document.addEventListener("click",function(e){var pref=getMapPref();if(!pref)return;var want2=pref==="map2";var a=e.target.closest&&e.target.closest("a[href]");if(a){var href=a.getAttribute("href")||"",hash=href.indexOf("#")>=0?href.slice(href.indexOf("#")):"",r=parseMapHash(hash);if(r&&r.isMap2!==want2){e.preventDefault();e.stopPropagation();location.hash=buildMapTarget(want2,r.rest);return;}}if(want2){var g=e.target.closest&&e.target.closest("[ng-click]"),ngc=(g&&g.getAttribute("ng-click"))||"";if(/goToMap\b/.test(ngc)){e.preventDefault();e.stopPropagation();location.hash=roomToMap2Hash();}}},true);
+  function setWorldMapMode(mode) {
+    if (mode !== "new" && mode !== "classic") return;
+    var changed = getWorldMapMode() !== mode;
+    var canonical = location.hash.replace(/^#!\/map2(?=$|[/?])/, "#!/map");
+    if (!changed && canonical === location.hash) return;
+    try {
+      if (mode === "classic") localStorage.setItem(LEGACY_MAP_KEY, "true");
+      else localStorage.removeItem(LEGACY_MAP_KEY);
+    } catch (e) { return; }
+    // The alternate route is not the default renderer, regardless of the flag.
+    if (canonical !== location.hash) location.replace(canonical);
+    if (changed) location.reload();
+  }
+
+  // The legacy room controller still builds its back-to-map URL from the
+  // legacy route segment, which is now /map2 when the new map is preferred.
+  // Use the canonical /map route and retain the room's center and shard.
+  function roomToWorldMapHash(hash) {
+    var match = (hash || "").match(/^#!\/room\/([^/?#]+)\/([WE])(\d+)([NS])(\d+)(?:[/?#]|$)/i);
+    if (!match) return null;
+    var x = (match[2].toUpperCase() === "E" ? 1 : -1) * (parseInt(match[3], 10) + .5);
+    var y = (match[4].toUpperCase() === "S" ? 1 : -1) * (parseInt(match[5], 10) + .5);
+    return "#!/map/" + match[1] + "?pos=" + x + "," + y;
+  }
+  document.addEventListener("click", function (e) {
+    var target = e.target.closest && e.target.closest("[ng-click]");
+    if (!target || !/\bgoToMap\b/.test(target.getAttribute("ng-click") || "")) return;
+    var hash = roomToWorldMapHash(location.hash);
+    if (!hash) return;
+    e.preventDefault();
+    e.stopPropagation();
+    location.hash = hash;
+  }, true);
   buildSettings();
 
   var ROOM_FIELD_SEL="section.room .game-field-container",edgeTap=null;pickerInfo.lastEdgeNav="-";
@@ -741,15 +878,26 @@
     var sels=["header.navbar",".navbar-brand",".navbar-profile",".navbar-resources",".navbar-sysbar","section.room .left-controls","section.room .room-controls","section.room .right-top-controls",".editor-panel",".editor-panel .resize-handle",".view-popup",".game-switch-container"];
     sels.forEach(function(s){var el=document.querySelector(s);if(!el){lines.push(s+": (none)");return;}var r=el.getBoundingClientRect();lines.push(s+": x="+Math.round(r.x)+" y="+Math.round(r.y)+" w="+Math.round(r.width)+" h="+Math.round(r.height));});
     function desc(el){var cls=el&&typeof el.className==="string"&&el.className.trim()?"."+el.className.trim().split(/\s+/).slice(0,3).join("."):"";return el?el.tagName.toLowerCase()+cls:"(none)";}
-    lines.push("hash: "+location.hash);var mapPending=mapEnforceState.pending;lines.push("map enforce: pref="+(mapEnforceState.pref||"auto")+" last="+mapEnforceLastReason+" pending="+(mapPending?mapPending.source+" -> "+mapPending.target+" accepted="+(mapPending.accepted?"yes":"no")+" age="+Math.max(0,Date.now()-mapPending.time)+"ms":"none")+" blocked="+(mapEnforceState.blockedSource||"none"));var sections=Array.prototype.slice.call(document.querySelectorAll("section"));lines.push("sections: "+(sections.map(desc).join(", ")||"(none)"));
+    lines.push("hash: "+location.hash);lines.push("map mode: "+(getWorldMapMode()||"unknown"));var sections=Array.prototype.slice.call(document.querySelectorAll("section"));lines.push("sections: "+(sections.map(desc).join(", ")||"(none)"));
     var cx=Math.round(window.innerWidth/2),cy=Math.round(window.innerHeight/2);lines.push("at-center("+cx+","+cy+"): "+document.elementsFromPoint(cx,cy).slice(0,6).map(desc).join(" | "));
     var canv=document.querySelector("section canvas")||document.querySelector("canvas");if(canv){var chain=[],n=canv,guard=0;while(n&&n!==document.body&&guard++<8){chain.push(desc(n));n=n.parentElement;}lines.push("canvas chain: "+chain.join(" < "));}else lines.push("canvas: (none)");
     [[30,21],[120,21],[30,70],[30,120]].forEach(function(p){var stack=document.elementsFromPoint(p[0],p[1]).slice(0,5).map(function(el){var cls=typeof el.className==="string"&&el.className.trim()?"."+el.className.trim().split(/\s+/).slice(0,3).join("."):"";return el.tagName.toLowerCase()+cls;});lines.push("at("+p[0]+","+p[1]+"): "+stack.join(" | "));});
-    var roomEl=document.querySelector("section.room"),scope=window.angular&&roomEl&&window.angular.element(roomEl).scope();lines.push("room scope: "+(scope&&scope.Room?"ok, objects="+((scope.Room.objects&&scope.Room.objects.length)||0)+", selected="+(scope.Room.selectedObject?scope.Room.selectedObject.type:"null"):"none"));lines.push("selectedAction: "+(scope&&scope.Room&&scope.Room.selectedAction?scope.Room.selectedAction.action:"n/a"));lines.push("picker: lastTile="+pickerInfo.lastTile+" stack="+pickerInfo.lastStack+" sheet="+(document.getElementById("sm-tile-picker")?"visible":"hidden"));lines.push("roomTap: "+(pickerInfo.lastRoomTap||"-"));lines.push("pinch: "+pickerInfo.lastPinch);lines.push("wmPan: "+(pickerInfo.lastWmPan||"-")+" container="+(document.querySelector(WORLD_MAP_SEL)?"yes":"no"));lines.push("map2: "+(pickerInfo.lastMap2||"-")+" onMap2="+(onMap2()?"yes":"no"));lines.push("defaultMap pref: "+(getMapPref()||"auto"));lines.push("edgeNav: "+(pickerInfo.lastEdgeNav||"-")+" exits="+document.querySelectorAll("section.room .exit").length);var ctrl=panelCtrl();lines.push("resize panel ctrl: "+(ctrl?"ok, height="+ctrl.ctrl.getHeight():"none"));
-    try{lines.push("");lines.push(map2Probe());}catch(err){lines.push("map2 probe ERROR: "+(err&&err.message));}
+    var roomEl=document.querySelector("section.room"),scope=window.angular&&roomEl&&window.angular.element(roomEl).scope();lines.push("room scope: "+(scope&&scope.Room?"ok, objects="+((scope.Room.objects&&scope.Room.objects.length)||0)+", selected="+(scope.Room.selectedObject?scope.Room.selectedObject.type:"null"):"none"));lines.push("selectedAction: "+(scope&&scope.Room&&scope.Room.selectedAction?scope.Room.selectedAction.action:"n/a"));lines.push("picker: lastTile="+pickerInfo.lastTile+" stack="+pickerInfo.lastStack+" sheet="+(document.getElementById("sm-tile-picker")?"visible":"hidden"));lines.push("roomTap: "+(pickerInfo.lastRoomTap||"-"));lines.push("pinch: "+pickerInfo.lastPinch);lines.push("wmPan: "+(pickerInfo.lastWmPan||"-")+" container="+(document.querySelector(WORLD_MAP_SEL)?"yes":"no"));lines.push("new map: "+pickerInfo.lastNewMap);lines.push("edgeNav: "+(pickerInfo.lastEdgeNav||"-")+" exits="+document.querySelectorAll("section.room .exit").length);var ctrl=panelCtrl();lines.push("resize panel ctrl: "+(ctrl?"ok, height="+ctrl.ctrl.getHeight():"none"));
+    try { lines.push(""); lines.push(newMapProbe()); } catch (err) { lines.push("new map probe ERROR: "+(err&&err.message)); }
     return lines.join("\n");
   }
-  function map2Probe(){var L=["=== map2 probe ==="];L.push("hash: "+location.hash+" onMap2="+(onMap2()?"yes":"no"));L.push("ng: "+(window.ng?"keys="+Object.keys(window.ng).slice(0,8).join(","):typeof window.ng)+" | PIXI: "+(window.PIXI?window.PIXI.VERSION:"absent"));var ctx=map2Ctx();if(!ctx){L.push("ctx: NOT RESOLVED (ng.probe / app-world-map-base missing) -- open #!/map2");return L.join("\n");}var base=ctx.base,mc=ctx.mc;L.push("base: "+(base?base.constructor&&base.constructor.name:"null")+" | container: "+(mc?mc.constructor&&mc.constructor.name:"null"));var bound=null;try{bound=mc&&mc.getBound&&mc.getBound();}catch(e){}var ppr=map2PxPerRoom(mc);L.push("center="+JSON.stringify(map2Center(ctx))+" scale="+JSON.stringify(map2Scale(ctx)));L.push("bound="+JSON.stringify(bound)+" pxPerRoom="+(ppr?ppr.toFixed(2):"?"));function has(o,m){return o&&typeof o[m]==="function"?"y":"N";}L.push("methods base.onBound="+has(base,"onBound")+" base.onChangeScale="+has(base,"onChangeScale")+" | mc.setCenter="+has(mc,"setCenter")+" mc.setScale="+has(mc,"setScale")+" mc.getCenter="+has(mc,"getCenter")+" mc.getBound="+has(mc,"getBound"));return L.join("\n");}
+  function newMapProbe() {
+    var host = document.querySelector(NEW_MAP_SEL);
+    var renderer = newMapRenderer(host);
+    var lines = ["=== world map probe ===", "mode: " + getWorldMapMode(), "hash: " + location.hash,
+      "host: " + (host ? "yes" : "no") + " | renderer: " + (renderer ? "ready" : "not ready")];
+    if (renderer) {
+      lines.push("center: " + JSON.stringify(renderer.getCenter ? renderer.getCenter() : null));
+      lines.push("scale: " + (renderer._scaleSbj ? renderer._scaleSbj.getValue() : "unknown"));
+      lines.push("bound: " + JSON.stringify(renderer.bound));
+    }
+    return lines.join("\n");
+  }
   window.__smDump=function(){var out=dump();console.log(out);return out;};
   var brandTaps=[];
   document.addEventListener("touchend",function(e){if(!(e.target.closest&&e.target.closest(".navbar-brand")))return;var now=e.timeStamp;brandTaps=brandTaps.filter(function(t){return now-t<1200;});brandTaps.push(now);if(brandTaps.length>=3){brandTaps=[];e.preventDefault();showDumpOverlay();}},{passive:false,capture:true});
