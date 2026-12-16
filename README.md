@@ -10,7 +10,7 @@ A userscript that makes the [Screeps](https://screeps.com/) web client easier to
 - Touch pan and pinch zoom for world maps
 - Touch resize for Script / Console / Memory
 - Mobile navbar and room-control layout fixes
-- Optional default map: classic or alpha
+- Switch between the new WebGL map and classic map
 
 ## Install
 
@@ -31,13 +31,15 @@ Use Safari with the **Userscripts** extension:
 3. Open the userscript link above in Safari and install it.
 4. Reload Screeps.
 
-**iOS/iPadOS 15.4+ recommended.** iPad Safari has been tested, including alpha-map (`#!/map2`) pan and pinch zoom. iPhone has not yet been physically verified.
+**iOS/iPadOS 15.4+ recommended.** iPad Safari has been tested, including the previous alpha-map pan and pinch zoom. iPhone has not yet been physically verified.
 
 ## Usage
 
-Tap the floating **⚙** button to change UI size or choose the default world map.
+Tap the floating **⚙** button to change UI size or switch between the new and classic world maps. The map choice uses Screeps’ native preference and reloads the client. Old userscript URL preferences are no longer enforced.
 
 Most behavior can also be changed in the `CONFIG` block near the top of `screeps-mobile.user.js`.
+
+The December 2026 client uses the new map by default at `#!/map`. Its pan, tap and pinch controls now use the native renderer rather than Angular debug APIs.
 
 ## Updates
 
@@ -46,7 +48,9 @@ The repo includes:
 - `screeps-mobile.user.js` — full userscript
 - `screeps-mobile.meta.js` — update metadata
 
-When releasing a new version, keep `@version` synchronized in both files.
+When releasing a new version, keep `@version` synchronized in both files and `SM_VERSION` in the userscript.
+
+Run the map gesture and routing regression tests with `node --test tests/world-map.test.js`. These simulate the current renderer’s event contract; physical-device testing is still needed for the December 2026 map.
 
 ## Diagnostics
 
